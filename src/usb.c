@@ -98,13 +98,17 @@ static uint32_t get_le32( const uint8_t *p )
  * usb_find_drive: find the mass-storage interface and its bulk endpoints
  *****************************************************************************
  * Reading a usbfs descriptor returns the device descriptor followed by all
- * configuration descriptors, with their interfaces and endpoints.
+ * configuration descriptors, with their interfaces and endpoints. An
+ * interface with the CD/DVD command set wins over other mass-storage ones,
+ * e.g. the card reader of a combo device.
  *****************************************************************************/
 static int usb_find_drive( int i_fd, usb_drive_t *p_drive )
 {
     uint8_t p_desc[4096];
     ssize_t i_len, i;
     int b_storage = 0;
+    int b_fallback = 0;
+    usb_drive_t fallback;
 
     memset( p_drive, 0, sizeof( *p_drive ) );
     p_drive->i_fd = i_fd;
@@ -143,8 +147,23 @@ static int usb_find_drive( int i_fd, usb_drive_t *p_drive )
                 p_drive->i_ep_out = d[2];
 
             if( p_drive->i_ep_in && p_drive->i_ep_out )
-                return 0;
+            {
+                if( p_drive->b_atapi )
+                    return 0;
+                if( !b_fallback )
+                {
+                    fallback = *p_drive;
+                    b_fallback = 1;
+                }
+                b_storage = 0;
+            }
         }
+    }
+
+    if( b_fallback )
+    {
+        *p_drive = fallback;
+        return 0;
     }
 
     return -1;
@@ -206,16 +225,18 @@ static void usb_reset_recovery( const usb_drive_t *p_drive )
     usb_clear_halt( p_drive->i_fd, p_drive->i_ep_out );
 }
 
-/* Returns the CSW status (0: passed, 1: failed) or -1 on transport error */
+/* Returns the CSW status (0: passed, 1: failed) or -1 on transport error;
+ * *pi_received gets the number of bytes of the data phase */
 static int usb_bot( const usb_drive_t *p_drive, const uint8_t *p_cdb,
                     int i_cdb_len, int b_in, uint8_t *p_data, int i_len,
-                    int i_timeout )
+                    int i_timeout, int *pi_received )
 {
     static uint32_t i_last_tag;
     uint8_t p_cbw[CBW_SIZE] = { 0 };
     uint8_t p_csw[CSW_SIZE];
     uint32_t i_tag = ++i_last_tag;
     int i_fd = p_drive->i_fd;
+    int i_received = 0;
     int i_ret;
 
     set_le32( p_cbw, CBW_SIGNATURE );
@@ -246,6 +267,10 @@ static int usb_bot( const usb_drive_t *p_drive, const uint8_t *p_cdb,
             usb_reset_recovery( p_drive );
             return -1;
         }
+        else
+        {
+            i_received = i_ret;
+        }
     }
 
     i_ret = usb_bulk( i_fd, p_drive->i_ep_in, p_csw, CSW_SIZE, i_timeout );
@@ -262,14 +287,17 @@ static int usb_bot( const usb_drive_t *p_drive, const uint8_t *p_cdb,
         return -1;
     }
 
+    if( pi_received )
+        *pi_received = i_received;
     return p_csw[12];
 }
 
 /* Sends one SCSI command; when the drive refuses it, *pi_sense gets the
- * sense key, ASC and ASCQ as 0xKKAAQQ (0 when unknown). */
+ * sense key, ASC and ASCQ as 0xKKAAQQ (0 when unknown). *pi_received gets
+ * the number of bytes the drive returned. */
 static int usb_scsi( const usb_drive_t *p_drive, const uint8_t *p_cdb,
                      int i_cdb_len, int b_in, uint8_t *p_data, int i_len,
-                     int i_timeout, int *pi_sense )
+                     int i_timeout, int *pi_sense, int *pi_received )
 {
     static const uint8_t p_request_sense[6] = { 0x03, 0, 0, 0, 18, 0 };
     uint8_t p_sense[18] = { 0 };
@@ -277,16 +305,19 @@ static int usb_scsi( const usb_drive_t *p_drive, const uint8_t *p_cdb,
 
     if( pi_sense )
         *pi_sense = 0;
+    if( pi_received )
+        *pi_received = 0;
 
     i_ret = usb_bot( p_drive, p_cdb, i_cdb_len, b_in, p_data, i_len,
-                     i_timeout );
+                     i_timeout, pi_received );
     if( i_ret < 0 )
         return SCSI_TRANSPORT_ERROR;
     if( i_ret == 0 )
         return SCSI_OK;
 
     if( usb_bot( p_drive, p_request_sense, sizeof( p_request_sense ), 1,
-                 p_sense, sizeof( p_sense ), USB_TIMEOUT ) == 0 && pi_sense )
+                 p_sense, sizeof( p_sense ), USB_TIMEOUT, NULL ) == 0
+     && pi_sense )
     {
         *pi_sense = ( ( p_sense[2] & 0x0f ) << 16 ) | ( p_sense[12] << 8 )
                   | p_sense[13];
@@ -355,7 +386,7 @@ static int usb_wait_ready( dvdcss_t dvdcss, const usb_drive_t *p_drive )
     for( i = 0; i < USB_READY_TRIES; i++ )
     {
         switch( usb_scsi( p_drive, p_test_unit_ready, 6, 0, NULL, 0,
-                          USB_TIMEOUT, &i_sense ) )
+                          USB_TIMEOUT, &i_sense, NULL ) )
         {
             case SCSI_OK:
                 return 0;
@@ -435,7 +466,7 @@ int usb_open( dvdcss_t dvdcss, const char *psz_target )
         goto error;
 
     if( usb_scsi( &drive, p_inquiry, 6, 1, p_info, sizeof( p_info ),
-                  USB_TIMEOUT, NULL ) == SCSI_OK )
+                  USB_TIMEOUT, NULL, NULL ) == SCSI_OK )
     {
         print_debug( dvdcss, "USB drive: %.8s %.16s, device type %d",
                      p_info + 8, p_info + 16, p_info[0] & 0x1f );
@@ -445,7 +476,9 @@ int usb_open( dvdcss_t dvdcss, const char *psz_target )
 
     if( usb_wait_ready( dvdcss, &drive ) < 0 )
     {
-        usb_release( dvdcss, &drive );
+        /* An interface claimed by the caller stays the caller's */
+        if( dvdcss->i_usb & ( DVDCSS_USB_OWN_FD | DVDCSS_USB_REATTACH ) )
+            usb_release( dvdcss, &drive );
         goto error;
     }
 
@@ -504,20 +537,28 @@ int usb_read( dvdcss_t dvdcss, void *p_buffer, int i_blocks )
         const uint8_t p_read10[10] = { 0x28, 0,
             i_lba >> 24, i_lba >> 16, i_lba >> 8, i_lba,
             0, i_count >> 8, i_count, 0 };
-        int i_sense;
+        int i_sense, i_received, i_read;
 
         if( usb_scsi( &drive, p_read10, sizeof( p_read10 ), 1,
                       p_data + (size_t)i_done * DVDCSS_BLOCK_SIZE,
                       i_count * DVDCSS_BLOCK_SIZE, USB_READ_TIMEOUT,
-                      &i_sense ) != SCSI_OK )
+                      &i_sense, &i_received ) != SCSI_OK )
         {
             print_error( dvdcss, "USB read error at block %d (sense %06x)",
                          dvdcss->i_pos, i_sense );
             return i_done > 0 ? i_done : -1;
         }
 
-        dvdcss->i_pos += i_count;
-        i_done += i_count;
+        /* Only count the sectors the drive really sent */
+        i_read = i_received / DVDCSS_BLOCK_SIZE;
+        dvdcss->i_pos += i_read;
+        i_done += i_read;
+        if( i_read < i_count )
+        {
+            print_error( dvdcss, "short USB read at block %d (%d of %d)",
+                         dvdcss->i_pos, i_read, i_count );
+            return i_done > 0 ? i_done : -1;
+        }
     }
 
     return i_done;
@@ -557,7 +598,7 @@ int usb_command( int i_fd, const uint8_t *p_cdb, int b_write,
         return -1;
 
     return usb_scsi( &drive, p_cdb, 12, !b_write, p_buffer, i_len,
-                     USB_TIMEOUT, NULL ) == SCSI_OK ? 0 : -1;
+                     USB_TIMEOUT, NULL, NULL ) == SCSI_OK ? 0 : -1;
 }
 
 #endif /* DVDCSS_USB */
