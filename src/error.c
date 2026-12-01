@@ -22,15 +22,25 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#ifdef __ANDROID__
+#   include <android/log.h>
+#endif
 
 #include "libdvdcss.h"
 
 static void print_message( const char *prefix, const char *psz_string,
                            va_list args )
 {
+#ifdef __ANDROID__
+    /* stderr goes nowhere in Android apps: use the system log */
+    __android_log_vprint( prefix[0] == 'e' ? ANDROID_LOG_ERROR
+                                           : ANDROID_LOG_DEBUG,
+                          "libdvdcss", psz_string, args );
+#else
     fprintf( stderr, "libdvdcss %s: ", prefix );
     vfprintf( stderr, psz_string, args );
     fprintf( stderr, "\n" );
+#endif
 }
 
 /*****************************************************************************
