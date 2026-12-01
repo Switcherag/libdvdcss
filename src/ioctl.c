@@ -87,8 +87,23 @@
 #include "common.h"
 #include "css.h"
 #include "ioctl.h"
+#include "usb.h"
 
 #define DVD_CHALLENGE_SIZE 10
+
+#ifdef DVDCSS_USB
+/*****************************************************************************
+ * USB drives (usb.c): the same 12-byte MMC commands as the other raw-SCSI
+ * backends, with the allocation length in bytes 8-9
+ *****************************************************************************/
+#define INIT_USB( TYPE, SIZE ) \
+    uint8_t p_cdb[ 12 ] = { (TYPE), 0, 0, 0, 0, 0, 0, 0, \
+                            ((SIZE) >> 8) & 0xff, (SIZE) & 0xff, 0, 0 }; \
+    uint8_t p_buffer[ (SIZE) + 1 ];                                     \
+    memset( p_buffer, 0, sizeof( p_buffer ) );
+#define SEND_USB( TYPE, SIZE ) \
+    usb_command( i_fd, p_cdb, (TYPE) == GPCMD_SEND_KEY, p_buffer, (SIZE) )
+#endif
 
 /*****************************************************************************
  * Local prototypes, OS-specific
@@ -112,6 +127,18 @@ static void OS2InitSDC( struct OS2_ExecSCSICmd *, int );
 int ioctl_ReadCopyright( int i_fd, int i_layer, int *pi_copyright )
 {
     int i_ret;
+
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_READ_DVD_STRUCTURE, 8 );
+        p_cdb[ 6 ] = i_layer;
+        p_cdb[ 7 ] = DVD_STRUCT_COPYRIGHT;
+        i_ret = SEND_USB( GPCMD_READ_DVD_STRUCTURE, 8 );
+        *pi_copyright = p_buffer[ 4 ];
+        return i_ret;
+    }
+#endif
 
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_struct dvd = { 0 };
@@ -232,6 +259,19 @@ int ioctl_ReadCopyright( int i_fd, int i_layer, int *pi_copyright )
 int ioctl_ReadDiscKey( int i_fd, const int *pi_agid, uint8_t *p_key )
 {
     int i_ret;
+
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_READ_DVD_STRUCTURE, DVD_DISCKEY_SIZE + 4 );
+        p_cdb[ 7 ] = DVD_STRUCT_DISCKEY;
+        p_cdb[ 10 ] = *pi_agid << 6;
+        i_ret = SEND_USB( GPCMD_READ_DVD_STRUCTURE, DVD_DISCKEY_SIZE + 4 );
+        if( i_ret == 0 )
+            memcpy( p_key, p_buffer + 4, DVD_DISCKEY_SIZE );
+        return i_ret;
+    }
+#endif
 
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_struct dvd = { 0 };
@@ -366,6 +406,21 @@ int ioctl_ReadTitleKey( int i_fd, const int *pi_agid, int i_pos, uint8_t *p_key 
 {
     int i_ret;
 
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_REPORT_KEY, 12 );
+        p_cdb[ 2 ] = ( i_pos >> 24 ) & 0xff;
+        p_cdb[ 3 ] = ( i_pos >> 16 ) & 0xff;
+        p_cdb[ 4 ] = ( i_pos >>  8 ) & 0xff;
+        p_cdb[ 5 ] = ( i_pos       ) & 0xff;
+        p_cdb[ 10 ] = DVD_REPORT_TITLE_KEY | (*pi_agid << 6);
+        i_ret = SEND_USB( GPCMD_REPORT_KEY, 12 );
+        memcpy( p_key, p_buffer + 5, DVD_KEY_SIZE );
+        return i_ret;
+    }
+#endif
+
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_authinfo auth_info = { 0 };
 
@@ -498,6 +553,17 @@ int ioctl_ReportAgid( int i_fd, int *pi_agid )
 {
     int i_ret;
 
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_REPORT_KEY, 8 );
+        p_cdb[ 10 ] = DVD_REPORT_AGID | (*pi_agid << 6);
+        i_ret = SEND_USB( GPCMD_REPORT_KEY, 8 );
+        *pi_agid = p_buffer[ 7 ] >> 6;
+        return i_ret;
+    }
+#endif
+
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_authinfo auth_info = { 0 };
 
@@ -592,6 +658,17 @@ int ioctl_ReportAgid( int i_fd, int *pi_agid )
 int ioctl_ReportChallenge( int i_fd, const int *pi_agid, uint8_t *p_challenge )
 {
     int i_ret;
+
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_REPORT_KEY, 16 );
+        p_cdb[ 10 ] = DVD_REPORT_CHALLENGE | (*pi_agid << 6);
+        i_ret = SEND_USB( GPCMD_REPORT_KEY, 16 );
+        memcpy( p_challenge, p_buffer + 4, DVD_CHALLENGE_SIZE );
+        return i_ret;
+    }
+#endif
 
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_authinfo auth_info = { 0 };
@@ -700,6 +777,17 @@ int ioctl_ReportChallenge( int i_fd, const int *pi_agid, uint8_t *p_challenge )
 int ioctl_ReportASF( int i_fd, int *pi_asf )
 {
     int i_ret;
+
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_REPORT_KEY, 8 );
+        p_cdb[ 10 ] = DVD_REPORT_ASF;
+        i_ret = SEND_USB( GPCMD_REPORT_KEY, 8 );
+        *pi_asf = p_buffer[ 7 ] & 1;
+        return i_ret;
+    }
+#endif
 
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_authinfo auth_info = { 0 };
@@ -811,6 +899,17 @@ int ioctl_ReportKey1( int i_fd, const int *pi_agid, uint8_t *p_key )
 {
     int i_ret;
 
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_REPORT_KEY, 12 );
+        p_cdb[ 10 ] = DVD_REPORT_KEY1 | (*pi_agid << 6);
+        i_ret = SEND_USB( GPCMD_REPORT_KEY, 12 );
+        memcpy( p_key, p_buffer + 4, DVD_KEY_SIZE );
+        return i_ret;
+    }
+#endif
+
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_authinfo auth_info = { 0 };
 
@@ -914,6 +1013,15 @@ int ioctl_InvalidateAgid( int i_fd, int *pi_agid )
 {
     int i_ret;
 
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_REPORT_KEY, 0 );
+        p_cdb[ 10 ] = DVDCSS_INVALIDATE_AGID | (*pi_agid << 6);
+        return SEND_USB( GPCMD_REPORT_KEY, 0 );
+    }
+#endif
+
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_authinfo auth_info = { 0 };
 
@@ -996,6 +1104,17 @@ int ioctl_InvalidateAgid( int i_fd, int *pi_agid )
 int ioctl_SendChallenge( int i_fd, const int *pi_agid, const uint8_t *p_challenge )
 {
     int i_ret;
+
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_SEND_KEY, 16 );
+        p_cdb[ 10 ] = DVD_SEND_CHALLENGE | (*pi_agid << 6);
+        p_buffer[ 1 ] = 0xe;
+        memcpy( p_buffer + 4, p_challenge, DVD_CHALLENGE_SIZE );
+        return SEND_USB( GPCMD_SEND_KEY, 16 );
+    }
+#endif
 
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_authinfo auth_info = { 0 };
@@ -1106,6 +1225,17 @@ int ioctl_SendKey2( int i_fd, const int *pi_agid, const uint8_t *p_key )
 {
     int i_ret;
 
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_SEND_KEY, 12 );
+        p_cdb[ 10 ] = DVD_SEND_KEY2 | (*pi_agid << 6);
+        p_buffer[ 1 ] = 0xa;
+        memcpy( p_buffer + 4, p_key, DVD_KEY_SIZE );
+        return SEND_USB( GPCMD_SEND_KEY, 12 );
+    }
+#endif
+
 #if defined( HAVE_LINUX_DVD_STRUCT )
     dvd_authinfo auth_info = { 0 };
 
@@ -1214,6 +1344,19 @@ int ioctl_SendKey2( int i_fd, const int *pi_agid, const uint8_t *p_key )
 int ioctl_ReportRPC( int i_fd, int *p_type, int *p_mask, int *p_scheme )
 {
     int i_ret;
+
+#ifdef DVDCSS_USB
+    if( usb_is_device( i_fd ) )
+    {
+        INIT_USB( GPCMD_REPORT_KEY, 8 );
+        p_cdb[ 10 ] = DVD_REPORT_RPC;
+        i_ret = SEND_USB( GPCMD_REPORT_KEY, 8 );
+        *p_type = p_buffer[ 4 ] >> 6;
+        *p_mask = p_buffer[ 5 ];
+        *p_scheme = p_buffer[ 6 ];
+        return i_ret;
+    }
+#endif
 
 #if defined( HAVE_LINUX_DVD_STRUCT ) && defined( DVD_LU_SEND_RPC_STATE )
     dvd_authinfo auth_info = { 0 };

@@ -74,6 +74,7 @@
 #include "libdvdcss.h"
 #include "ioctl.h"
 #include "device.h"
+#include "usb.h"
 
 /*****************************************************************************
  * Device reading prototypes
@@ -101,6 +102,11 @@ int dvdcss_use_ioctls( dvdcss_t dvdcss )
 {
     if( dvdcss->p_stream )
         return 0;
+
+#ifdef DVDCSS_USB
+    if( dvdcss->i_usb )
+        return 1;
+#endif
 
 #if defined( _WIN32 )
     if( dvdcss->b_file )
@@ -370,6 +376,17 @@ int dvdcss_open_device ( dvdcss_t dvdcss )
         return 0;
     }
 
+#ifdef DVDCSS_USB
+    if( usb_is_target( psz_device ) )
+    {
+        print_debug( dvdcss, "using USB mass-storage access" );
+        dvdcss->pf_seek  = usb_seek;
+        dvdcss->pf_read  = usb_read;
+        dvdcss->pf_readv = usb_readv;
+        return usb_open( dvdcss, psz_device );
+    }
+#endif
+
 #if defined( _WIN32 )
     dvdcss->b_file = 1;
     /* If device is "X:" or "X:\", we are not actually opening a file. */
@@ -414,6 +431,13 @@ int dvdcss_close_device ( dvdcss_t dvdcss )
     {
         return 0;
     }
+
+#ifdef DVDCSS_USB
+    if( dvdcss->i_usb )
+    {
+        return usb_close( dvdcss );
+    }
+#endif
 
 #if defined( _WIN32 )
     /* Free readv temporary buffer */

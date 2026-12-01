@@ -211,6 +211,11 @@ AC_CHECK_HEADERS(sys/ioctl.h,[
   fi
 ])
 
+dnl Linux usbfs: USB DVD drives without a CD-ROM driver, e.g. on Android
+AC_CHECK_HEADERS(linux/usbdevice_fs.h,[
+  AC_DEFINE(DVDCSS_USB, 1, Define to access USB DVD drives through usbfs.)
+])
+
 CC_CHECK_CFLAGS_APPEND([-Wall -Wextra])
 CC_FLAG_VISIBILITY([
   CC_ATTRIBUTE_VISIBILITY([default], [

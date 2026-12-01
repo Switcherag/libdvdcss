@@ -549,6 +549,9 @@ static dvdcss_t dvdcss_open_common ( const char *psz_target, void *p_stream,
 
     dvdcss->p_stream = p_stream;
     dvdcss->p_stream_cb = p_stream_cb;
+#ifdef DVDCSS_USB
+    dvdcss->i_usb = 0;
+#endif
 
     /* Set library verbosity from DVDCSS_VERBOSE environment variable. */
     set_verbosity( dvdcss );

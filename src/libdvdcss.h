@@ -77,6 +77,10 @@ struct dvdcss_s
 
     void                *p_stream;
     dvdcss_stream_cb    *p_stream_cb;
+
+#ifdef DVDCSS_USB
+    int    i_usb;                                  /* DVDCSS_USB_* flags */
+#endif
 };
 
 /*****************************************************************************

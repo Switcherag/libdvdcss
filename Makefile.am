@@ -28,6 +28,8 @@ libdvdcss_la_SOURCES = \
 	src/csstables.h \
 	src/ioctl.c \
 	src/ioctl.h \
+	src/usb.c \
+	src/usb.h \
 	src/error.c \
 	src/common.h
 
@@ -42,7 +44,7 @@ test_csstest_SOURCES = test/csstest.c
 test_csstest_LDADD = libdvdcss.la
 test_csstest_CFLAGS = -I $(top_srcdir)/src
 
-test_dvd_region_SOURCES = test/dvd_region.c
+test_dvd_region_SOURCES = test/dvd_region.c src/usb.c src/error.c
 test_dvd_region_LDADD = libdvdcss.la
 test_dvd_region_CFLAGS = -I $(top_srcdir)/src
 
